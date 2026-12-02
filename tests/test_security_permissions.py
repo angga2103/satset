@@ -46,7 +46,11 @@ def main():
     all_errors = []
     for target in targets:
         if os.path.isfile(target):
-            errs = check_file_permissions(target)
+            with open(target, "r", encoding="utf-8") as f:
+                tcontent = f.read()
+            errs = check_content_permissions(target, tcontent)
+            if "--only-upgrade" in tcontent and "nginx" in tcontent:
+                errs.append(f"{target}: uses '--only-upgrade' for nginx (skips fresh install with exit 0)")
             if errs:
                 all_errors.extend(errs)
             else:
@@ -60,10 +64,18 @@ def main():
                 errs = check_content_permissions(f"menu.zip:{item}", content)
                 if "acme-install.netlify.app" in content:
                     errs.append(f"menu.zip:{item}: contains dead URL acme-install.netlify.app")
+                if "--only-upgrade" in content and "nginx" in content:
+                    errs.append(f"menu.zip:{item}: uses '--only-upgrade' for nginx (skips fresh install with exit 0)")
                 if errs:
                     all_errors.extend(errs)
                 else:
                     print(f"  [PASS] {item} in menu.zip adheres strictly to least-privilege permissions")
+
+            menu_main = z.read("menu/menu").decode("utf-8", errors="ignore")
+            if re.search(r"grep\s+-c.*\|\|\s*echo\s+", menu_main):
+                all_errors.append("menu.zip:menu/menu: contains 'grep -c ... || echo 0' double-zero bug")
+            else:
+                print("  [PASS] menu/menu count parsing free from grep -c double-zero bug")
 
             autoreboot_content = z.read("menu/autoreboot").decode("utf-8", errors="ignore")
             if "/etc/cron.d/daily_reboot" not in autoreboot_content:

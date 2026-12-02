@@ -310,11 +310,11 @@ ok "Xray OK"
 info "Konfigurasi Nginx"
 safe_stop_port_conflicts
 
-# Pastikan Nginx ter-update ke patch keamanan terbaru dari distro / security repo
+# Pastikan Nginx terpasang & ter-update ke patch keamanan terbaru dari distro / security repo
 wait_apt_lock
 apt-get update -y -o DPkg::Lock::Timeout=120
-apt-get install --only-upgrade -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx 2>/dev/null || \
 apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx
+mkdir -p /etc/nginx/conf.d /var/www/html /var/log/nginx
 
 # Ketahanan systemd: otomatis restart Nginx jika crash atau dimatikan mendadak
 mkdir -p /etc/systemd/system/nginx.service.d

@@ -236,8 +236,8 @@ function memasang_nginx() {
     export DEBIAN_FRONTEND=noninteractive
     wait_apt_lock
     apt-get update -y -o DPkg::Lock::Timeout=120
-    apt-get install --only-upgrade -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx 2>/dev/null || \
     apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx
+    mkdir -p /etc/nginx/conf.d /var/www/html /var/log/nginx
 
     # Ketahanan systemd: otomatis restart Nginx jika crash atau dimatikan mendadak
     mkdir -p /etc/systemd/system/nginx.service.d
@@ -505,12 +505,18 @@ function memasang_xray() {
     IPVS=$(cat /etc/xray/ipvps)
     print_success "Core Xray Versi 25.5.16"
     clear
-    curl -4 -s --max-time 5 ipinfo.io/city >> /etc/xray/city || true
-    curl -4 -s --max-time 5 ipinfo.io/org | cut -d " " -f 2-10 >> /etc/xray/isp || true
+    local city_val isp_val
+    city_val=$(curl -4 -s --max-time 5 ipinfo.io/city 2>/dev/null | head -n1 | tr -d '\r')
+    isp_val=$(curl -4 -s --max-time 5 ipinfo.io/org 2>/dev/null | cut -d " " -f 2-10 | head -n1 | tr -d '\r')
+    [ -n "$city_val" ] && echo "$city_val" > /etc/xray/city || true
+    [ -n "$isp_val" ] && echo "$isp_val" > /etc/xray/isp || true
     print_install "Memasang Konfigurasi Paket"
-    wget -O /etc/nginx/conf.d/xray.conf "${REPO}config/xray.conf" >/dev/null 2>&1
-    sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-    curl -4 -fsSL --max-time 15 "${REPO}config/nginx.conf" -o /etc/nginx/nginx.conf || wget -q -O /etc/nginx/nginx.conf "${REPO}config/nginx.conf"
+    mkdir -p /etc/nginx/conf.d /var/www/html /var/log/nginx
+    wget -4 -q -O /etc/nginx/conf.d/xray.conf "${REPO}config/xray.conf" 2>/dev/null || \
+    curl -4 -fsSL --max-time 15 "${REPO}config/xray.conf" -o /etc/nginx/conf.d/xray.conf || true
+    sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf 2>/dev/null || true
+    curl -4 -fsSL --max-time 15 "${REPO}config/nginx.conf" -o /etc/nginx/nginx.conf || \
+    wget -4 -q -O /etc/nginx/nginx.conf "${REPO}config/nginx.conf" || true
     rm -f /etc/nginx/sites-enabled/default
     chmod +x /etc/systemd/system/runn.service
     rm -rf /etc/systemd/system/xray.service.d
@@ -966,7 +972,7 @@ RuntimeMaxUse=30M
 EOFJ
     systemctl restart systemd-journald 2>/dev/null || true
     echo "*/1 * * * * root echo -n > /var/log/nginx/access.log" >/etc/cron.d/log.nginx
-    echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >>/etc/cron.d/log.xray
+    echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >/etc/cron.d/log.xray
     systemctl restart cron
     cat >/home/daily_reboot <<-END
 		0
@@ -985,8 +991,8 @@ SysVStartPriority=99
 [Install]
 WantedBy=multi-user.target
 EOF
-echo "/bin/false" >>/etc/shells
-echo "/usr/sbin/nologin" >>/etc/shells
+grep -qx "/bin/false" /etc/shells 2>/dev/null || echo "/bin/false" >>/etc/shells
+grep -qx "/usr/sbin/nologin" /etc/shells 2>/dev/null || echo "/usr/sbin/nologin" >>/etc/shells
 cat >/etc/rc.local <<EOF
 #!/bin/sh -e
 # rc.local
