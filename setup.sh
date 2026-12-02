@@ -295,7 +295,12 @@ function memasang_paket_dasar() {
       dropbear netfilter-persistent net-tools gnupg lsb-release cmake screen xz-utils apt-transport-https jq easy-rsa || true
     apt clean
     apt autoremove -y
-    apt remove --purge -y exim4 ufw firewalld
+    apt remove --purge -y exim4 firewalld || true
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        echo -e "${YELLOW}[i] UFW terdeteksi aktif, melewati penghapusan UFW agar aturan firewall web tetap aman.${NC}"
+    else
+        apt remove --purge -y ufw || true
+    fi
     print_success "Paket Dasar"
 }
 function memasang_domain() {
@@ -615,13 +620,25 @@ function memasang_bbr_hybla(){
   systemctl start haveged
 
   echo -e "${YELLOW} Mengoptimasi parameter kernel...${NC}"
+  local init_ram_mb
+  init_ram_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)
+  local init_net_mem=16777216
+  local init_swappiness=10
+  local init_dirty_ratio=60
+  local init_dirty_bg=2
+  if [ "${init_ram_mb:-1024}" -le 1536 ]; then
+      init_net_mem=8388608
+      init_swappiness=20
+      init_dirty_ratio=20
+      init_dirty_bg=5
+  fi
   cat > /etc/sysctl.d/99-network-tune.conf << EOF
-net.core.rmem_max = 16777216
-net.core.wmem_max = 16777216
+net.core.rmem_max = ${init_net_mem}
+net.core.wmem_max = ${init_net_mem}
 net.core.netdev_max_backlog = 65536
 net.core.somaxconn = 32768
-net.ipv4.tcp_rmem = 4096 87380 16777216
-net.ipv4.tcp_wmem = 4096 65536 16777216
+net.ipv4.tcp_rmem = 4096 87380 ${init_net_mem}
+net.ipv4.tcp_wmem = 4096 65536 ${init_net_mem}
 net.ipv4.tcp_mem = 65536 131072 262144
 net.ipv4.tcp_window_scaling = 1
 net.ipv4.tcp_timestamps = 1
@@ -641,9 +658,9 @@ net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_synack_retries = 2
 net.ipv4.tcp_syn_retries = 2
 net.ipv4.ip_local_port_range = 1024 65535
-vm.swappiness = 10
-vm.dirty_ratio = 60
-vm.dirty_background_ratio = 2
+vm.swappiness = ${init_swappiness}
+vm.dirty_ratio = ${init_dirty_ratio}
+vm.dirty_background_ratio = ${init_dirty_bg}
 net.core.busy_poll = 50
 net.core.busy_read = 50
 EOF
@@ -724,11 +741,13 @@ EOF
         echo -e "${GREEN}Swap ditambahkan ke /etc/fstab${NC}"
       fi
 
-      sysctl -w vm.swappiness=10 >/dev/null
+      local swap_swappiness=10
+      [ "$total_ram" -le 1536 ] && swap_swappiness=20
+      sysctl -w vm.swappiness="${swap_swappiness}" >/dev/null
       sysctl -w vm.vfs_cache_pressure=50 >/dev/null
       sed -i '/vm.swappiness/d' /etc/sysctl.conf
       sed -i '/vm.vfs_cache_pressure/d' /etc/sysctl.conf
-      echo "vm.swappiness=10" >> /etc/sysctl.conf
+      echo "vm.swappiness=${swap_swappiness}" >> /etc/sysctl.conf
       echo "vm.vfs_cache_pressure=50" >> /etc/sysctl.conf
       sysctl -p >/dev/null
     fi
@@ -815,8 +834,6 @@ systemctl enable --now badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 >/d
 systemctl restart badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 >/dev/null 2>&1 || true
 systemctl enable --now satset-node >/dev/null 2>&1 || true
 systemctl restart satset-node >/dev/null 2>&1 || true
-history -c
-echo "unset HISTFILE" >> /etc/profile
 cd
 rm -f /root/openvpn
 rm -f /root/key.pem
@@ -883,14 +900,14 @@ function memasang_menu(){
 function memasang_profile(){
     clear
     print_install "Memasang Profil"
-    cat >/root/.profile <<EOF
+    cat >/root/.profile <<'EOF'
 if [ "$BASH" ]; then
     if [ -f ~/.bashrc ]; then
         . ~/.bashrc
     fi
 fi
 mesg n || true
-menu
+[ -t 0 ] && echo -e "\033[1;36m[INFO] Ketik 'menu' untuk Panel VPN SATSET atau 'garudatell' untuk Panel Web (jika terpasang).\033[0m"
 EOF
 cat >/etc/cron.d/xp_all <<-END
 		SHELL=/bin/sh
@@ -903,16 +920,21 @@ cat >/etc/cron.d/xp_all <<-END
 		*/20 * * * * root /usr/local/sbin/clearlog
 		END
     chmod 644 /root/.profile
-    cat >/etc/cron.d/daily_reboot <<-END
-		SHELL=/bin/sh
-		PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-		0 5 * * * root /sbin/reboot
-	END
+    # Nonaktifkan auto-reboot harian secara default agar aplikasi web/bot co-hosted tetap aktif 24 jam
+    # Admin tetap dapat mengatur jadwal reboot kapan saja lewat perintah: autoreboot
+    rm -f /etc/cron.d/daily_reboot /etc/cron.d/reboot_otomatis 2>/dev/null || true
+    mkdir -p /etc/systemd/journald.conf.d
+    cat >/etc/systemd/journald.conf.d/satset-limit.conf <<'EOFJ'
+[Journal]
+SystemMaxUse=50M
+RuntimeMaxUse=30M
+EOFJ
+    systemctl restart systemd-journald 2>/dev/null || true
     echo "*/1 * * * * root echo -n > /var/log/nginx/access.log" >/etc/cron.d/log.nginx
     echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >>/etc/cron.d/log.xray
     systemctl restart cron
     cat >/home/daily_reboot <<-END
-		5
+		0
 	END
 cat >/etc/systemd/system/rc-local.service <<EOF
 [Unit]

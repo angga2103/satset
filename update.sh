@@ -667,6 +667,16 @@ if [ -x /usr/local/bin/xray ]; then
     /usr/local/bin/xray run -test -config /etc/xray/config.json >/dev/null 2>&1 || true
 fi
 
+if [ -d /etc/systemd ]; then
+    mkdir -p /etc/systemd/journald.conf.d
+    cat > /etc/systemd/journald.conf.d/satset-limit.conf <<'EOFJ'
+[Journal]
+SystemMaxUse=50M
+RuntimeMaxUse=30M
+EOFJ
+    systemctl restart systemd-journald 2>/dev/null || true
+fi
+
 systemctl daemon-reload
 systemctl enable --now nginx xray cron vnstat dropbear ws-stunnel badvpn-udpgw@7100 badvpn-udpgw@7200 badvpn-udpgw@7300 satset-node
 if [ -x /usr/local/bin/satset-node ]; then

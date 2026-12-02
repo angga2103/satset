@@ -5,33 +5,36 @@ SATSET Test Suite: Security & Least Privilege Permission Audit
 import sys
 import re
 import os
+import zipfile
 
 BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
 
-def check_file_permissions(filepath):
+def check_content_permissions(label, content):
     errors = []
-    with open(filepath, "r", encoding="utf-8") as f:
-        content = f.read()
 
     # 1. Private key must NOT be chmod 644 or 777
     if re.search(r"chmod\s+644\s+.*xray\.key", content):
-        errors.append(f"{filepath}: xray.key is set to world-readable mode 644 (Insecure)")
+        errors.append(f"{label}: xray.key is set to world-readable mode 644 (Insecure)")
     if re.search(r"chmod\s+777\s+.*xray\.key", content):
-        errors.append(f"{filepath}: xray.key is set to world-writable mode 777 (Critical Vulnerability)")
+        errors.append(f"{label}: xray.key is set to world-writable mode 777 (Critical Vulnerability)")
 
     # 2. Private key should be chmod 640
     if not re.search(r"chmod\s+640\s+.*xray\.key", content):
-        errors.append(f"{filepath}: xray.key missing least-privilege mode 640")
+        errors.append(f"{label}: xray.key missing least-privilege mode 640")
 
     # 3. Private key group should be www-data
     if not re.search(r"chown\s+root:www-data\s+.*xray\.key", content):
-        errors.append(f"{filepath}: xray.key missing group ownership root:www-data")
+        errors.append(f"{label}: xray.key missing group ownership root:www-data")
 
     # 4. /etc/xray must NOT be chown -R www-data:www-data /etc/xray
     if re.search(r"chown\s+-R\s+www-data:www-data\s+/etc/xray\b", content):
-        errors.append(f"{filepath}: /etc/xray is recursively owned by www-data (Vulnerability: web workers could overwrite system configs)")
+        errors.append(f"{label}: /etc/xray is recursively owned by www-data (Vulnerability: web workers could overwrite system configs)")
 
     return errors
+
+def check_file_permissions(filepath):
+    with open(filepath, "r", encoding="utf-8") as f:
+        return check_content_permissions(filepath, f.read())
 
 def main():
     print("=== [5/7] Testing Security & Least Privilege Permissions ===")
@@ -48,6 +51,25 @@ def main():
                 all_errors.extend(errs)
             else:
                 print(f"  [PASS] {os.path.basename(target)} adheres strictly to least-privilege permissions")
+
+    menu_zip_path = os.path.join(BASE_DIR, "menu", "menu.zip")
+    if os.path.isfile(menu_zip_path):
+        with zipfile.ZipFile(menu_zip_path, "r") as z:
+            for item in ["menu/fix-nginx", "menu/addhost", "menu/fixcert"]:
+                content = z.read(item).decode("utf-8", errors="ignore")
+                errs = check_content_permissions(f"menu.zip:{item}", content)
+                if "acme-install.netlify.app" in content:
+                    errs.append(f"menu.zip:{item}: contains dead URL acme-install.netlify.app")
+                if errs:
+                    all_errors.extend(errs)
+                else:
+                    print(f"  [PASS] {item} in menu.zip adheres strictly to least-privilege permissions")
+
+            autoreboot_content = z.read("menu/autoreboot").decode("utf-8", errors="ignore")
+            if "/etc/cron.d/daily_reboot" not in autoreboot_content:
+                all_errors.append("menu.zip:menu/autoreboot: does not clean up /etc/cron.d/daily_reboot")
+            else:
+                print("  [PASS] menu/autoreboot in menu.zip properly manages /etc/cron.d/daily_reboot")
 
     if all_errors:
         print("\nSecurity Audit Violations Found:")

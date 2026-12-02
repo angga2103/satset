@@ -72,6 +72,7 @@ def main():
     routing_rules = data.get("routing", {}).get("rules", [])
     has_geosite = any("geosite:category-ads-all" in r.get("domain", []) for r in routing_rules)
     has_geoip = any("geoip:private" in r.get("ip", []) for r in routing_rules)
+    has_localhost_block = any("localhost" in r.get("domain", []) and r.get("outboundTag") == "blocked" for r in routing_rules)
 
     if has_geosite:
         print("  [PASS] Routing rule for 'geosite:category-ads-all' present")
@@ -82,6 +83,12 @@ def main():
         print("  [PASS] Routing rule for 'geoip:private' present")
     else:
         print("  [WARN] No explicit geoip private blocking rule")
+
+    if has_localhost_block:
+        print("  [PASS] Routing rule blocking 'localhost' loopback present")
+    else:
+        print("  [FAIL] Missing explicit loopback domain block for 'localhost'")
+        sys.exit(1)
 
     # 5. Test Required Tag Anchors in Raw File
     required_anchors = ["#vless", "#vmess", "#trojanws", "#ssws", "#vlessgrpc", "#vmessgrpc", "#trojangrpc", "#ssgrpc"]

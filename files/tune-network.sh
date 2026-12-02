@@ -12,10 +12,24 @@ apply_bbr_sysctl() {
     mkdir -p /etc/modules-load.d
     echo "tcp_bbr" > /etc/modules-load.d/bbr.conf 2>/dev/null || true
 
-    # 2. Configure sysctl network tuning
+    # 2. Adapt TCP buffer & VM parameters to available RAM (prevents OOM on 1 GB VPS)
+    TOTAL_RAM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)
+    if [ "${TOTAL_RAM_MB:-1024}" -le 1536 ]; then
+        NET_MEM_MAX=8388608
+        SYS_SWAPPINESS=20
+        SYS_DIRTY_RATIO=20
+        SYS_DIRTY_BG=5
+    else
+        NET_MEM_MAX=33554432
+        SYS_SWAPPINESS=10
+        SYS_DIRTY_RATIO=60
+        SYS_DIRTY_BG=2
+    fi
+
+    # 3. Configure sysctl network tuning
     mkdir -p /etc/sysctl.d
-    cat > /etc/sysctl.d/99-network-tune.conf << 'EOF'
-# SATSET High-Performance TCP BBR & Network Buffer Tuning
+    cat > /etc/sysctl.d/99-network-tune.conf << EOF
+# SATSET High-Performance TCP BBR & Network Buffer Tuning (RAM: ${TOTAL_RAM_MB}MB)
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_fastopen = 3
@@ -30,13 +44,15 @@ net.ipv4.tcp_keepalive_intvl = 15
 net.ipv4.tcp_keepalive_probes = 5
 net.core.somaxconn = 65535
 net.core.netdev_max_backlog = 65536
-net.core.rmem_max = 33554432
-net.core.wmem_max = 33554432
-net.ipv4.tcp_rmem = 4096 87380 33554432
-net.ipv4.tcp_wmem = 4096 65536 33554432
+net.core.rmem_max = ${NET_MEM_MAX}
+net.core.wmem_max = ${NET_MEM_MAX}
+net.ipv4.tcp_rmem = 4096 87380 ${NET_MEM_MAX}
+net.ipv4.tcp_wmem = 4096 65536 ${NET_MEM_MAX}
 net.ipv4.ip_local_port_range = 1024 65535
 fs.file-max = 1000000
-vm.swappiness = 10
+vm.swappiness = ${SYS_SWAPPINESS}
+vm.dirty_ratio = ${SYS_DIRTY_RATIO}
+vm.dirty_background_ratio = ${SYS_DIRTY_BG}
 
 # Low-Latency & Bufferbloat Reduction Parameters
 net.ipv4.tcp_slow_start_after_idle = 0
@@ -51,6 +67,17 @@ net.ipv4.tcp_window_scaling = 1
 net.core.busy_poll = 50
 net.core.busy_read = 50
 EOF
+
+    # Batasi ukuran log systemd journald agar aman di VPS 24 jam tanpa reboot harian
+    if [ -d /etc/systemd ]; then
+        mkdir -p /etc/systemd/journald.conf.d
+        cat > /etc/systemd/journald.conf.d/satset-limit.conf << 'EOFJ'
+[Journal]
+SystemMaxUse=50M
+RuntimeMaxUse=30M
+EOFJ
+        systemctl restart systemd-journald 2>/dev/null || true
+    fi
 
     # Apply sysctl settings
     sysctl --system >/dev/null 2>&1 || sysctl -p /etc/sysctl.d/99-network-tune.conf >/dev/null 2>&1 || true
