@@ -27,6 +27,29 @@ ok(){ echo -e "\e[1;32m[OK]\e[0m $*"; }
 warn(){ echo -e "\e[1;33m[WARN]\e[0m $*"; }
 die(){ echo -e "\e[1;31m[FATAL]\e[0m $*"; exit 1; }
 
+wait_apt_lock() {
+    local waited=0
+    export DEBIAN_FRONTEND=noninteractive
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || \
+          fuser /var/lib/dpkg/lock >/dev/null 2>&1 || \
+          fuser /var/lib/apt/lists/lock >/dev/null 2>&1 || \
+          fuser /var/cache/apt/archives/lock >/dev/null 2>&1; do
+        warn "APT sedang digunakan oleh proses lain (unattended-upgrades). Menunggu... (${waited}s)"
+        sleep 3
+        waited=$((waited + 3))
+        if [ "$waited" -ge 45 ]; then
+            warn "Melepaskan lock APT yang tertahan secara aman..."
+            systemctl stop unattended-upgrades apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
+            killall -15 apt apt-get unattended-upgrade 2>/dev/null || true
+            sleep 2
+            killall -9 apt apt-get dpkg unattended-upgrade 2>/dev/null || true
+            rm -f /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/lib/dpkg/lock* 2>/dev/null || true
+            break
+        fi
+    done
+    DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold 2>/dev/null || true
+}
+
 safe_stop_port_conflicts() {
     local target_ports=(80 443 8080)
     for port in "${target_ports[@]}"; do
@@ -78,6 +101,10 @@ ok "Precheck OK"
 # PAKET DASAR
 ############################################
 info "Install paket dasar"
+if [ -f /etc/gai.conf ]; then
+  sed -i 's/^#precedence ::ffff:0:0\/96  100/precedence ::ffff:0:0\/96  100/' /etc/gai.conf 2>/dev/null || true
+  grep -q "^precedence ::ffff:0:0/96  100" /etc/gai.conf 2>/dev/null || echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf 2>/dev/null || true
+fi
 if grep -rq "cermin.rumahweb.id" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
   info "Mengganti mirror cermin.rumahweb.id ke mirror resmi"
   if grep -qi "ubuntu" /etc/os-release 2>/dev/null; then
@@ -87,8 +114,10 @@ if grep -rq "cermin.rumahweb.id" /etc/apt/sources.list /etc/apt/sources.list.d/ 
     sed -i 's/cermin.rumahweb.id/deb.debian.org/g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
   fi
 fi
-apt update -y
-apt install -y \
+wait_apt_lock
+APT_OPTS=(-y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold")
+apt-get update -y -o DPkg::Lock::Timeout=120
+apt-get install "${APT_OPTS[@]}" \
   ca-certificates gnupg lsb-release \
   curl wget jq unzip tar xz-utils \
   net-tools iproute2 \
@@ -96,9 +125,9 @@ apt install -y \
   iptables iptables-persistent \
   fail2ban vnstat rsyslog dropbear \
   software-properties-common
-apt install -y bind9-dnsutils 2>/dev/null || apt install -y dnsutils 2>/dev/null || true
-apt install -y bsdextrautils 2>/dev/null || apt install -y bsdmainutils 2>/dev/null || true
-apt install -y libcurl4-openssl-dev 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" bind9-dnsutils 2>/dev/null || apt-get install "${APT_OPTS[@]}" dnsutils 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" bsdextrautils 2>/dev/null || apt-get install "${APT_OPTS[@]}" bsdmainutils 2>/dev/null || true
+apt-get install "${APT_OPTS[@]}" libcurl4-openssl-dev 2>/dev/null || true
 ok "Paket dasar OK"
 
 ############################################
@@ -282,8 +311,10 @@ info "Konfigurasi Nginx"
 safe_stop_port_conflicts
 
 # Pastikan Nginx ter-update ke patch keamanan terbaru dari distro / security repo
-apt-get update -y
-apt-get install --only-upgrade -y nginx 2>/dev/null || apt-get install -y nginx
+wait_apt_lock
+apt-get update -y -o DPkg::Lock::Timeout=120
+apt-get install --only-upgrade -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx 2>/dev/null || \
+apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx
 
 # Ketahanan systemd: otomatis restart Nginx jika crash atau dimatikan mendadak
 mkdir -p /etc/systemd/system/nginx.service.d

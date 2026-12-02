@@ -6,10 +6,10 @@ Skrip otomatisasi instalasi dan manajemen layanan tunneling Xray-core multi-prot
 
 ## 🚀 One-Line Installer (Instalasi Cepat)
 
-Jalankan perintah satu baris berikut di terminal VPS Anda sebagai **root**:
+Jalankan perintah satu baris berikut di terminal VPS Anda sebagai **root** (otomatis menunggu *APT lock* saat VPS baru boot, menjaga konfigurasi SSH lokal, memprioritaskan IPv4, dan mengunduh skrip sebelum masuk `screen`):
 
 ```bash
-apt update -y && apt install -y curl wget screen && screen -S setup-session bash -c "wget -q https://raw.githubusercontent.com/angga2103/satset/main/setup.sh && chmod +x setup.sh && ./setup.sh"
+bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -y -o DPkg::Lock::Timeout=120 || true; apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" curl wget screen && (curl -4 -fL --connect-timeout 10 --max-time 30 -o setup.sh https://raw.githubusercontent.com/angga2103/satset/main/setup.sh || wget -4 --timeout=15 -O setup.sh https://raw.githubusercontent.com/angga2103/satset/main/setup.sh) && chmod +x setup.sh && screen -S setup-session ./setup.sh'
 ```
 
 > [!TIP]
@@ -116,7 +116,7 @@ apt install -y curl wget screen sudo jq bzip2
 
 ### 2. Download dan Jalankan Setup
 ```bash
-wget -q https://raw.githubusercontent.com/angga2103/satset/main/setup.sh
+curl -4 -fL --connect-timeout 10 --max-time 30 -o setup.sh https://raw.githubusercontent.com/angga2103/satset/main/setup.sh || wget -4 --timeout=15 -O setup.sh https://raw.githubusercontent.com/angga2103/satset/main/setup.sh
 chmod +x setup.sh
 ./setup.sh
 ```

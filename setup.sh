@@ -79,7 +79,13 @@ if [ "$(systemd-detect-virt 2>/dev/null)" == "openvz" ]; then
     echo -e "${RED}OpenVZ is not supported"
     exit 1
 fi
-IP=$(curl -sS --connect-timeout 5 icanhazip.com || curl -sS --connect-timeout 5 ifconfig.me || echo "")
+# Prioritaskan IPv4 untuk mencegah curl/wget/apt macet di VPS dengan IPv6 lambat
+if [ -f /etc/gai.conf ]; then
+    sed -i 's/^#precedence ::ffff:0:0\/96  100/precedence ::ffff:0:0\/96  100/' /etc/gai.conf 2>/dev/null || true
+    grep -q "^precedence ::ffff:0:0/96  100" /etc/gai.conf 2>/dev/null || echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf 2>/dev/null || true
+fi
+echo -e "${BIWhite}Mendeteksi informasi VPS (IP, Arsitektur, OS)...${NC}"
+IP=$(curl -4 -sS --connect-timeout 5 --max-time 8 icanhazip.com 2>/dev/null || curl -4 -sS --connect-timeout 5 --max-time 8 ifconfig.me 2>/dev/null || echo "")
 if [[ -z $IP ]]; then
     echo -e "${RED}IP Address ${YELLOW}Not Detected${NC}"
 else
@@ -124,6 +130,28 @@ function print_success() {
         echo -e "${BIWhite}✥${ungu} $1 Berhasil Di Pasang${NC}"
         sleep 2
     fi
+}
+function wait_apt_lock() {
+    local waited=0
+    export DEBIAN_FRONTEND=noninteractive
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || \
+          fuser /var/lib/dpkg/lock >/dev/null 2>&1 || \
+          fuser /var/lib/apt/lists/lock >/dev/null 2>&1 || \
+          fuser /var/cache/apt/archives/lock >/dev/null 2>&1; do
+        echo -e "${YELLOW}[!] APT sedang dipakai proses latar belakang sistem (unattended-upgrades). Menunggu... (${waited}s)${NC}"
+        sleep 3
+        waited=$((waited + 3))
+        if [ "$waited" -ge 45 ]; then
+            echo -e "${YELLOW}[!] Melepaskan lock APT yang tertahan secara aman...${NC}"
+            systemctl stop unattended-upgrades apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
+            killall -15 apt apt-get unattended-upgrade 2>/dev/null || true
+            sleep 2
+            killall -9 apt apt-get dpkg unattended-upgrade 2>/dev/null || true
+            rm -f /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/lib/dpkg/lock* 2>/dev/null || true
+            break
+        fi
+    done
+    DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold 2>/dev/null || true
 }
 function safe_stop_port_conflicts() {
     local target_ports=(80 443 8080)
@@ -192,7 +220,7 @@ export tanggal=$(date -d "0 days" +"%d-%m-%Y - %X")
 export OS_Name=$(grep -w PRETTY_NAME /etc/os-release | head -n1 | cut -d= -f2 | tr -d '"')
 export Kernel=$(uname -r)
 export Arch=$(uname -m)
-export IP=$(cat /etc/xray/ipvps 2>/dev/null || curl -4 -s https://ipinfo.io/ip/)
+export IP=$(cat /etc/xray/ipvps 2>/dev/null || curl -4 -s --max-time 5 https://ipinfo.io/ip/)
 print_success "Direktori dan log file Xray"
 function pengaturan_pertama() {
     clear
@@ -206,8 +234,10 @@ function memasang_nginx() {
     clear
     print_install "Memasang Nginx & konfigurasinya"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y
-    apt-get install --only-upgrade -y nginx 2>/dev/null || apt-get install -y nginx
+    wait_apt_lock
+    apt-get update -y -o DPkg::Lock::Timeout=120
+    apt-get install --only-upgrade -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx 2>/dev/null || \
+    apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nginx
 
     # Ketahanan systemd: otomatis restart Nginx jika crash atau dimatikan mendadak
     mkdir -p /etc/systemd/system/nginx.service.d
@@ -268,14 +298,16 @@ function memasang_paket_dasar() {
             sed -i 's/cermin.rumahweb.id/deb.debian.org/g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
         fi
     fi
-    apt update -y
-    apt upgrade -y
-    apt dist-upgrade -y
-    apt install -y zip pwgen openssl netcat-openbsd socat cron bash-completion figlet ruby wondershaper || true
-    apt install -y lolcat 2>/dev/null || gem install lolcat 2>/dev/null || true
-    apt install -y iptables iptables-persistent || true
-    apt install -y chrony || true
-    apt install -y ntpdate 2>/dev/null || true
+    wait_apt_lock
+    local apt_opts=(-y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold")
+    apt-get update -y -o DPkg::Lock::Timeout=120
+    apt-get upgrade "${apt_opts[@]}"
+    apt-get dist-upgrade "${apt_opts[@]}"
+    apt-get install "${apt_opts[@]}" zip pwgen openssl netcat-openbsd socat cron bash-completion figlet ruby wondershaper || true
+    apt-get install "${apt_opts[@]}" lolcat 2>/dev/null || gem install lolcat 2>/dev/null || true
+    apt-get install "${apt_opts[@]}" iptables iptables-persistent || true
+    apt-get install "${apt_opts[@]}" chrony || true
+    apt-get install "${apt_opts[@]}" ntpdate 2>/dev/null || true
     chronyd -q 'server pool.ntp.org iburst' 2>/dev/null || ntpdate pool.ntp.org 2>/dev/null || true
     systemctl enable netfilter-persistent 2>/dev/null || true
     systemctl restart netfilter-persistent 2>/dev/null || true
@@ -283,10 +315,10 @@ function memasang_paket_dasar() {
     systemctl restart chrony 2>/dev/null || true
     chronyc sourcestats -v 2>/dev/null || true
     chronyc tracking -v 2>/dev/null || true
-    apt install -y --no-install-recommends software-properties-common || true
-    apt install -y bsdextrautils 2>/dev/null || apt install -y bsdmainutils 2>/dev/null || true
-    apt install -y bind9-dnsutils 2>/dev/null || apt install -y dnsutils 2>/dev/null || true
-    apt install -y \
+    apt-get install "${apt_opts[@]}" --no-install-recommends software-properties-common || true
+    apt-get install "${apt_opts[@]}" bsdextrautils 2>/dev/null || apt-get install "${apt_opts[@]}" bsdmainutils 2>/dev/null || true
+    apt-get install "${apt_opts[@]}" bind9-dnsutils 2>/dev/null || apt-get install "${apt_opts[@]}" dnsutils 2>/dev/null || true
+    apt-get install "${apt_opts[@]}" \
       speedtest-cli vnstat libnss3-dev libnspr4-dev pkg-config libpam0g-dev \
       libcap-ng-dev libcap-ng-utils libselinux1-dev libcurl4-openssl-dev flex bison make libnss3-tools \
       libevent-dev bc rsyslog dos2unix zlib1g-dev libssl-dev libsqlite3-dev sed dirmngr \
@@ -337,18 +369,20 @@ function memasang_ssl() {
     rm -rf /etc/xray/xray.key
     rm -rf /etc/xray/xray.crt
     domain=$(cat /root/domain)
-    STOPWEBSERVER=$(lsof -i:80 | cut -d' ' -f1 | awk 'NR==2 {print $1}')
+    STOPWEBSERVER=$(lsof -i:80 2>/dev/null | cut -d' ' -f1 | awk 'NR==2 {print $1}')
     rm -rf /root/.acme.sh
-    mkdir /root/.acme.sh
-    systemctl stop $STOPWEBSERVER
-    systemctl stop nginx
-    curl https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh 2>/dev/null || \
-    curl -fsSL https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh -o /root/.acme.sh/acme.sh 2>/dev/null || true
-    chmod +x /root/.acme.sh/acme.sh
-    /root/.acme.sh/acme.sh --upgrade --auto-upgrade
-    /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-    /root/.acme.sh/acme.sh --issue -d $domain --standalone -k ec-256 || true
-    ~/.acme.sh/acme.sh --installcert -d $domain --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc || true
+    mkdir -p /root/.acme.sh
+    [ -n "$STOPWEBSERVER" ] && systemctl stop "$STOPWEBSERVER" 2>/dev/null || true
+    systemctl stop nginx 2>/dev/null || true
+    curl -4 -fsSL --connect-timeout 8 --max-time 20 https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh -o /root/.acme.sh/acme.sh 2>/dev/null || \
+    curl -4 -fsSL --connect-timeout 8 --max-time 20 https://get.acme.sh -o /root/.acme.sh/acme.sh 2>/dev/null || true
+    if [ -s /root/.acme.sh/acme.sh ]; then
+        chmod +x /root/.acme.sh/acme.sh
+        /root/.acme.sh/acme.sh --upgrade --auto-upgrade 2>/dev/null || true
+        /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt 2>/dev/null || true
+        /root/.acme.sh/acme.sh --issue -d "$domain" --standalone -k ec-256 || true
+        ~/.acme.sh/acme.sh --installcert -d "$domain" --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc || true
+    fi
     if [ ! -s /etc/xray/xray.crt ] || [ ! -s /etc/xray/xray.key ]; then
         echo -e "${YELLOW}Let's Encrypt gagal/tertunda. Membuat sertifikat sementara (self-signed)...${NC}"
         openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
@@ -471,12 +505,12 @@ function memasang_xray() {
     IPVS=$(cat /etc/xray/ipvps)
     print_success "Core Xray Versi 25.5.16"
     clear
-    curl -s ipinfo.io/city >> /etc/xray/city
-    curl -s ipinfo.io/org | cut -d " " -f 2-10 >> /etc/xray/isp
+    curl -4 -s --max-time 5 ipinfo.io/city >> /etc/xray/city || true
+    curl -4 -s --max-time 5 ipinfo.io/org | cut -d " " -f 2-10 >> /etc/xray/isp || true
     print_install "Memasang Konfigurasi Paket"
     wget -O /etc/nginx/conf.d/xray.conf "${REPO}config/xray.conf" >/dev/null 2>&1
     sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
-    curl -s ${REPO}config/nginx.conf > /etc/nginx/nginx.conf
+    curl -4 -fsSL --max-time 15 "${REPO}config/nginx.conf" -o /etc/nginx/nginx.conf || wget -q -O /etc/nginx/nginx.conf "${REPO}config/nginx.conf"
     rm -f /etc/nginx/sites-enabled/default
     chmod +x /etc/systemd/system/runn.service
     rm -rf /etc/systemd/system/xray.service.d
@@ -511,7 +545,7 @@ EOF
 function memasang_ssh_tunnel(){
     clear
     print_install "Memasang Dropbear & SSH WebSocket Tunnel"
-    apt-get install -y dropbear >/dev/null 2>&1 || true
+    apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dropbear >/dev/null 2>&1 || true
     cat > /etc/default/dropbear <<'EOF'
 NO_START=0
 DROPBEAR_PORT=109
@@ -593,7 +627,7 @@ print_success "Service Pembatasan IP & Quota"
 function memasang_vnstat(){
 clear
 print_install "Memasang Vnstat"
-apt -y install vnstat libsqlite3-dev > /dev/null 2>&1 || true
+apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" vnstat libsqlite3-dev > /dev/null 2>&1 || true
 NET=$(ip -o -4 route show to default 2>/dev/null | awk '{print $5}' | head -n1)
 [[ -z "$NET" ]] && NET=$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -v "lo" | head -n1)
 [[ -z "$NET" ]] && NET="eth0"
@@ -614,7 +648,7 @@ function memasang_bbr_hybla(){
   curl -sL "$gotop_link" -o /tmp/gotop.deb || true
   dpkg -i /tmp/gotop.deb >/dev/null 2>&1 || true
 
-  apt install -y ethtool net-tools haveged htop iftop
+  apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" ethtool net-tools haveged htop iftop
 
   systemctl enable haveged
   systemctl start haveged
@@ -761,7 +795,8 @@ EOF
 function memasang_fail2ban(){
     clear
     print_install "Memasang Fail2ban"
-    apt update -y && apt install -y fail2ban > /dev/null 2>&1 || true
+    apt-get update -y -o DPkg::Lock::Timeout=120 >/dev/null 2>&1 || true
+    apt-get install -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" fail2ban > /dev/null 2>&1 || true
     systemctl enable --now fail2ban 2>/dev/null || true
     systemctl restart fail2ban 2>/dev/null || true
     print_success "Fail2ban"
